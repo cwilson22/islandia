@@ -188,6 +188,7 @@
 		}
 	}
 	.card {
+		touch-action: pan-y; /* scrolls; the page around it doesn't */
 		position: absolute;
 		top: 76px;
 		right: 12px;

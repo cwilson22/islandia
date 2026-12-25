@@ -96,6 +96,7 @@
 		margin: auto;
 		overflow: auto;
 		overscroll-behavior: contain;
+		touch-action: pan-y;
 		background: #fffaf0;
 		color: var(--ink);
 		font-family: var(--font);

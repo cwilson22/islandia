@@ -58,6 +58,9 @@
 			onClick: (i) => (selected = i)
 		});
 		measureInsets();
+		// Safari ignores user-scalable=no; its own gesture events still zoom the page.
+		const block = (e: Event) => e.preventDefault();
+		for (const t of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(t, block, { passive: false });
 		if (import.meta.env.DEV) Object.assign(window, { __renderer: renderer }); // for automated tests
 		ds = await loadDataset();
 		status = '';
@@ -297,6 +300,15 @@
 </div>
 
 <style>
+	/* The whole page is the map: the browser must never pan or zoom the page
+	   itself (a pinch with one finger on the navbar or card would otherwise zoom
+	   the page and leave the map's gesture handling confused). Scrollable panels
+	   opt back in to vertical scrolling. */
+	:global(html),
+	:global(body) {
+		touch-action: none;
+		overscroll-behavior: none;
+	}
 	:global(body) {
 		margin: 0;
 		overflow: hidden;

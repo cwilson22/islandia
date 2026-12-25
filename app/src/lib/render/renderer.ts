@@ -106,6 +106,12 @@ export class Renderer {
 	private lastFull = 0;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 	private gesture = false;
+	/** fingers currently on the screen; setting the view while any are down resets deck.gl's gesture */
+	private touches = 0;
+	private onTouch = (e: TouchEvent) => {
+		this.touches = e.touches.length;
+		if (!this.touches && this.pendingRefit) setTimeout(() => this.refit(), 0);
+	};
 	private pendingRefit = false;
 	private lastLayers: Layer[] = [];
 	private lastK = 1;
@@ -114,6 +120,7 @@ export class Renderer {
 		parent: HTMLDivElement,
 		private events: RendererEvents = {}
 	) {
+		for (const t of ['touchstart', 'touchend', 'touchcancel'] as const) window.addEventListener(t, this.onTouch, { passive: true, capture: true });
 		this.deck = new Deck({
 			parent,
 			views: new OrthographicView({ id: 'world', flipY: true }),
@@ -289,7 +296,7 @@ export class Renderer {
 	 *  Only when the view is actually out of bounds, and never mid-gesture:
 	 *  setting the view resets deck.gl's controller (and with it any pinch). */
 	refit() {
-		if (this.gesture) {
+		if (this.gesture || this.touches) {
 			this.pendingRefit = true;
 			return;
 		}
@@ -352,6 +359,7 @@ export class Renderer {
 	}
 
 	destroy() {
+		for (const t of ['touchstart', 'touchend', 'touchcancel'] as const) window.removeEventListener(t, this.onTouch, { capture: true });
 		cancelAnimationFrame(this.morphRaf);
 		cancelAnimationFrame(this.raf);
 		clearTimeout(this.idleTimer);
