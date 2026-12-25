@@ -18,6 +18,61 @@
 	/** worth a "Read more" if there's another paragraph or the first gets clamped */
 	const hasMore = (text: string) => text.includes('\n\n') || text.length > 300;
 
+	/**
+	 * Phones: the card is a bottom sheet, and dragging it down (starting with its
+	 * content scrolled to the top) slides it away. A short or slow drag springs back.
+	 */
+	function swipeToClose(card: HTMLElement) {
+		const phone = matchMedia('(max-width: 640px)');
+		let startY = 0,
+			startT = 0,
+			dy = 0,
+			canDrag = false,
+			dragging = false;
+		const set = (y: number, animate: boolean) => {
+			card.style.transition = animate ? 'transform 0.22s ease-out' : 'none';
+			card.style.transform = y ? `translateY(${y}px)` : '';
+		};
+		const start = (e: TouchEvent) => {
+			if (!phone.matches || e.touches.length !== 1) return;
+			startY = e.touches[0].clientY;
+			startT = performance.now();
+			dy = 0;
+			canDrag = card.scrollTop <= 0;
+			dragging = false;
+		};
+		const move = (e: TouchEvent) => {
+			if (!canDrag) return;
+			dy = e.touches[0].clientY - startY;
+			if (!dragging) {
+				if (dy < -4) canDrag = false; // scrolling the content up: leave it be
+				if (dy <= 6) return;
+				dragging = true;
+			}
+			e.preventDefault(); // no scroll or page bounce while dragging the sheet
+			set(Math.max(0, dy - 6), false);
+		};
+		const end = () => {
+			if (!dragging) return;
+			dragging = false;
+			const v = dy / Math.max(1, performance.now() - startT); // px/ms
+			if (dy > 110 || (dy > 40 && v > 0.5)) {
+				set(card.offsetHeight + 40, true);
+				setTimeout(onclose, 200);
+			} else set(0, true);
+		};
+		card.addEventListener('touchstart', start, { passive: true });
+		card.addEventListener('touchmove', move, { passive: false });
+		card.addEventListener('touchend', end);
+		card.addEventListener('touchcancel', end);
+		return () => {
+			card.removeEventListener('touchstart', start);
+			card.removeEventListener('touchmove', move);
+			card.removeEventListener('touchend', end);
+			card.removeEventListener('touchcancel', end);
+		};
+	}
+
 	/** 21.3069° N, 157.8583° W */
 	function coords(lat: number, lon: number) {
 		const f = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(4)}° ${v >= 0 ? pos : neg}`;
@@ -25,7 +80,7 @@
 	}
 </script>
 
-<article class="card">
+<article class="card" {@attach swipeToClose}>
 	<button class="x" onclick={onclose} aria-label="Close">×</button>
 	{#await info}
 		<p class="muted">Loading…</p>
@@ -114,6 +169,7 @@
 			bottom: 0 !important;
 			width: auto !important;
 			max-height: 50vh;
+			overscroll-behavior: contain;
 			border-radius: 16px 16px 0 0 !important;
 			border-bottom: 0 !important;
 			padding: 18px 16px 20px !important;
