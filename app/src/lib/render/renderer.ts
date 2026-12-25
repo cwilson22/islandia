@@ -4,6 +4,7 @@ import { easeCubicInOut } from 'd3';
 import type { Dataset } from '../data';
 import type { LensLayout, Ring } from '../lenses/types';
 import { rgb, rgba, type Theme } from '../themes';
+import { liftGhostPointers, MapController, TouchDebug } from './touch';
 
 export interface ViewState {
 	target: [number, number, number];
@@ -61,6 +62,9 @@ const SIDE_MARGIN = 8;
 /** once zoomed in, how far past its left/right edge a non-wrapping layout may be
  *  panned, as a share of the window's width, so a strip beyond the edge shows */
 const SIDE_OVERSCROLL = 0.2;
+/** how long the view takes to ease back inside its bounds after a gesture */
+const SETTLE_MS = 300;
+const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
 
 /** What the view is fitted to: a layout's bounds, and whether it wraps. */
 export type Fittable = Pick<LensLayout, 'bounds' | 'wrap'>;
@@ -110,9 +114,22 @@ export class Renderer {
 	private touches = 0;
 	private onTouch = (e: TouchEvent) => {
 		this.touches = e.touches.length;
-		if (!this.touches && this.pendingRefit) setTimeout(() => this.refit(), 0);
+		const lifted = liftGhostPointers(this.deck, e.touches);
+		if (this.debug) {
+			this.debug.fingers = this.touches;
+			this.debug.ghosts += lifted;
+		}
+		if (!this.touches) setTimeout(() => (this.free ? this.settle() : this.pendingRefit && this.refit(this.pendingRefitMs)), 0);
 	};
 	private pendingRefit = false;
+	private pendingRefitMs = 0;
+	/**
+	 * Set while a drag or pinch is under way and until the view settles after it:
+	 * the view isn't held inside its bounds meanwhile (a view handed back to
+	 * deck.gl mid-gesture fights the gesture), and eases back once it ends.
+	 */
+	private free = false;
+	private debug: TouchDebug | null = null;
 	private lastLayers: Layer[] = [];
 	private lastK = 1;
 
@@ -120,12 +137,12 @@ export class Renderer {
 		parent: HTMLDivElement,
 		private events: RendererEvents = {}
 	) {
-		for (const t of ['touchstart', 'touchend', 'touchcancel'] as const) window.addEventListener(t, this.onTouch, { passive: true, capture: true });
+		for (const t of TOUCH_EVENTS) window.addEventListener(t, this.onTouch, { passive: true, capture: true });
 		this.deck = new Deck({
 			parent,
 			views: new OrthographicView({ id: 'world', flipY: true }),
 			// Not `smooth`: an animated zoom is cancelled whenever the view is constrained.
-			controller: { scrollZoom: { speed: 0.008 }, inertia: 400, doubleClickZoom: true },
+			controller: { type: MapController, scrollZoom: { speed: 0.008 }, inertia: 400, doubleClickZoom: true },
 			initialViewState: { ...this.view, minZoom: -4, maxZoom: MAX_ZOOM },
 			onViewStateChange: ({ viewState, interactionState }) => {
 				const raw = viewState as unknown as ViewState & { zoomX?: number; zoomY?: number };
@@ -133,8 +150,10 @@ export class Renderer {
 				this.gesture = !!(i.isDragging || i.isPanning || i.isZooming || i.inTransition);
 				// a touch or drag takes over from any flight, constraints included
 				if (i.isDragging || i.isPanning || i.isZooming) this.flyingUntil = 0;
-				const vs = performance.now() < this.flyingUntil ? raw : this.constrain(raw);
+				if (i.isDragging) this.free = true;
+				const vs = this.free || performance.now() < this.flyingUntil ? raw : this.constrain(raw);
 				this.view = { target: vs.target, zoom: vs.zoom };
+				if (this.debug) this.debug.view = { x: vs.target[0], y: vs.target[1], zoom: vs.zoom };
 				const lv = this.labelView;
 				const zoomed = Math.abs(vs.zoom - lv.zoom) > 0.005;
 				const moved = Math.hypot(vs.target[0] - lv.target[0], vs.target[1] - lv.target[1]) * 2 ** vs.zoom > 40;
@@ -156,12 +175,30 @@ export class Renderer {
 				const zoomed2 = raw.zoomX !== undefined ? { zoomX: vs.zoom, zoomY: vs.zoom } : {};
 				return { ...viewState, target, zoom: vs.zoom, ...zoomed2 };
 			},
+			onInteractionStateChange: (i) => {
+				this.gesture = !!(i.isDragging || i.isPanning || i.isZooming || i.inTransition);
+				if (this.debug) {
+					this.debug.interaction = { ...i };
+					this.debug.free = this.free;
+				}
+				if (!this.gesture) this.settle();
+			},
 			// a forgiving tap target on touch screens
 			pickingRadius: matchMedia('(pointer: coarse)').matches ? 14 : 3,
 			getCursor: ({ isHovering, isDragging }) => (isDragging ? 'grabbing' : isHovering ? 'pointer' : 'grab'),
 			onHover: (info: PickingInfo) => this.events.onHover?.(this.pickedIsland(info), info.x, info.y),
 			onClick: (info: PickingInfo) => this.events.onClick?.(this.pickedIsland(info))
 		});
+		if (TouchDebug.enabled()) this.debug = new TouchDebug(this.deck);
+	}
+
+	/** After a drag or pinch, once fingers are up and any inertia has run out,
+	 *  ease the view back inside its bounds. */
+	private settle() {
+		if (!this.free || this.touches || this.gesture) return;
+		this.free = false;
+		if (this.debug) this.debug.free = false;
+		this.refit(Math.max(SETTLE_MS, this.pendingRefitMs));
 	}
 
 	private pickedIsland(info: PickingInfo): number | null {
@@ -295,16 +332,18 @@ export class Renderer {
 	/** Re-apply the view constraints, e.g. after the window or insets change.
 	 *  Only when the view is actually out of bounds, and never mid-gesture:
 	 *  setting the view resets deck.gl's controller (and with it any pinch). */
-	refit() {
-		if (this.gesture || this.touches) {
+	refit(duration = 0) {
+		if (this.gesture || this.touches || this.free) {
 			this.pendingRefit = true;
+			this.pendingRefitMs = Math.max(this.pendingRefitMs, duration);
 			return;
 		}
 		this.pendingRefit = false;
+		this.pendingRefitMs = 0;
 		const v = this.view,
 			c = this.constrain(v);
 		const off = Math.abs(c.zoom - v.zoom) > 1e-6 || Math.hypot(c.target[0] - v.target[0], c.target[1] - v.target[1]) * 2 ** c.zoom > 0.5;
-		if (off) this.flyTo(c.target[0], c.target[1], c.zoom, 0);
+		if (off) this.flyTo(c.target[0], c.target[1], c.zoom, duration);
 		else this.render();
 	}
 
@@ -316,7 +355,8 @@ export class Renderer {
 			// once things go quiet, catch up properly
 			this.idleTimer = setTimeout(() => {
 				this.gesture = false;
-				if (this.pendingRefit) this.refit();
+				if (this.free) this.settle();
+				else if (this.pendingRefit) this.refit(this.pendingRefitMs);
 				this.fullDue = true;
 				this.kick();
 			}, 140);
@@ -359,7 +399,8 @@ export class Renderer {
 	}
 
 	destroy() {
-		for (const t of ['touchstart', 'touchend', 'touchcancel'] as const) window.removeEventListener(t, this.onTouch, { capture: true });
+		for (const t of TOUCH_EVENTS) window.removeEventListener(t, this.onTouch, { capture: true });
+		this.debug?.destroy();
 		cancelAnimationFrame(this.morphRaf);
 		cancelAnimationFrame(this.raf);
 		clearTimeout(this.idleTimer);
