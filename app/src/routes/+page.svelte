@@ -58,6 +58,7 @@
 			onClick: (i) => (selected = i)
 		});
 		measureInsets();
+		if (import.meta.env.DEV) Object.assign(window, { __renderer: renderer }); // for automated tests
 		ds = await loadDataset();
 		status = '';
 	});
@@ -69,11 +70,20 @@
 		if (!renderer || !header) return;
 		renderer.setInsets(header.getBoundingClientRect().bottom + 12, 25);
 	}
+	// Phones fire resize whenever the browser's toolbar shows or hides, often
+	// mid-gesture, so only redo what the new size actually changes.
+	let lastFit = NaN;
 	function onResize() {
 		measureInsets();
 		if (!renderer || !layout) return;
-		draw(false); // sizes and reveal are relative to the fitted view
+		const fit = renderer.fitZoom(layout);
+		if (Math.abs(fit - lastFit) > 0.01) draw(false); // sizes and reveal are relative to the fitted view
 		renderer.refit();
+	}
+
+	/** Tapping anywhere outside the open menu closes it. */
+	function closeMenuOutside(e: PointerEvent) {
+		if (menuOpen && !(e.target as Element).closest?.('.menu, .burger')) menuOpen = false;
 	}
 
 	// Recompute the layout whenever anything that shapes it changes.
@@ -142,6 +152,7 @@
 		// bury a more notable neighbour. Circles grow more slowly than the map, so
 		// dense areas thin out as you zoom in.
 		const fitZoom = renderer.fitZoom(layout);
+		lastFit = fitZoom;
 		// REVEALED is tuned for a desktop-sized map; a phone shows proportionally fewer.
 		const [x0, y0, x1, y1] = layout.bounds;
 		const mapPx = (x1 - x0) * (y1 - y0) * 4 ** fitZoom;
@@ -200,7 +211,7 @@
 </script>
 
 <svelte:head><title>Islandia</title></svelte:head>
-<svelte:window onresize={onResize} />
+<svelte:window onresize={onResize} onpointerdown={closeMenuOutside} />
 
 <div class="app" style={cssVars(theme)}>
 	<div class="canvas" bind:this={el}></div>

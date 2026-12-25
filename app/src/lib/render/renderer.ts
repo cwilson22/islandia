@@ -54,6 +54,8 @@ const MAX_LABELS = 1500;
 
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const MAX_ZOOM = 13;
+/** during a gesture, the costly part of a redraw runs at most this often */
+const FULL_EVERY_MS = 200;
 /** px kept clear at the left and right of a layout that doesn't wrap, when fitted */
 const SIDE_MARGIN = 8;
 /** once zoomed in, how far past its left/right edge a non-wrapping layout may be
@@ -95,6 +97,18 @@ export class Renderer {
 	private copyKey = '';
 	/** no constraining while a programmatic flight is under way */
 	private flyingUntil = 0;
+	// Frame scheduling: view changes coalesce into one redraw per frame. A full
+	// redraw (what's revealed, labels) is costly on phones, so during a gesture
+	// it runs at most every FULL_EVERY_MS; in between only the dot sizes follow
+	// the zoom (via radiusScale on the last layers).
+	private raf = 0;
+	private fullDue = false;
+	private lastFull = 0;
+	private idleTimer: ReturnType<typeof setTimeout> | undefined;
+	private gesture = false;
+	private pendingRefit = false;
+	private lastLayers: Layer[] = [];
+	private lastK = 1;
 
 	constructor(
 		parent: HTMLDivElement,
@@ -106,8 +120,12 @@ export class Renderer {
 			// Not `smooth`: an animated zoom is cancelled whenever the view is constrained.
 			controller: { scrollZoom: { speed: 0.008 }, inertia: 400, doubleClickZoom: true },
 			initialViewState: { ...this.view, minZoom: -4, maxZoom: MAX_ZOOM },
-			onViewStateChange: ({ viewState }) => {
+			onViewStateChange: ({ viewState, interactionState }) => {
 				const raw = viewState as unknown as ViewState & { zoomX?: number; zoomY?: number };
+				const i = interactionState ?? {};
+				this.gesture = !!(i.isDragging || i.isPanning || i.isZooming || i.inTransition);
+				// a touch or drag takes over from any flight, constraints included
+				if (i.isDragging || i.isPanning || i.isZooming) this.flyingUntil = 0;
 				const vs = performance.now() < this.flyingUntil ? raw : this.constrain(raw);
 				this.view = { target: vs.target, zoom: vs.zoom };
 				const lv = this.labelView;
@@ -117,7 +135,10 @@ export class Renderer {
 				// What's revealed depends on zoom, labels on what's in view. During a
 				// morph the frame loop redraws anyway.
 				const copiesChanged = this.copies().join() !== this.copyKey;
-				if (!this.morphing && (zoomed || copiesChanged || (moved && this.scene?.labels))) this.render();
+				if (!this.morphing) {
+					if (copiesChanged) this.fullDue = true; // a newly visible copy must be drawn now
+					this.schedule(zoomed || (moved && !!this.scene?.labels), zoomed);
+				}
 				// Returning a state makes deck.gl use it instead; only do that when the
 				// constraint changed something, in the same shape deck.gl gave us
 				// (a differently shaped state reads as a new view and stops transitions).
@@ -128,6 +149,8 @@ export class Renderer {
 				const zoomed2 = raw.zoomX !== undefined ? { zoomX: vs.zoom, zoomY: vs.zoom } : {};
 				return { ...viewState, target, zoom: vs.zoom, ...zoomed2 };
 			},
+			// a forgiving tap target on touch screens
+			pickingRadius: matchMedia('(pointer: coarse)').matches ? 14 : 3,
 			getCursor: ({ isHovering, isDragging }) => (isDragging ? 'grabbing' : isHovering ? 'pointer' : 'grab'),
 			onHover: (info: PickingInfo) => this.events.onHover?.(this.pickedIsland(info), info.x, info.y),
 			onClick: (info: PickingInfo) => this.events.onClick?.(this.pickedIsland(info))
@@ -262,9 +285,54 @@ export class Renderer {
 		}
 	}
 
-	/** Re-apply the view constraints, e.g. after the window or insets change. */
+	/** Re-apply the view constraints, e.g. after the window or insets change.
+	 *  Only when the view is actually out of bounds, and never mid-gesture:
+	 *  setting the view resets deck.gl's controller (and with it any pinch). */
 	refit() {
-		this.flyTo(this.view.target[0], this.view.target[1], this.view.zoom, 0);
+		if (this.gesture) {
+			this.pendingRefit = true;
+			return;
+		}
+		this.pendingRefit = false;
+		const v = this.view,
+			c = this.constrain(v);
+		const off = Math.abs(c.zoom - v.zoom) > 1e-6 || Math.hypot(c.target[0] - v.target[0], c.target[1] - v.target[1]) * 2 ** c.zoom > 0.5;
+		if (off) this.flyTo(c.target[0], c.target[1], c.zoom, 0);
+		else this.render();
+	}
+
+	/** Queue a redraw for the next frame; `full` asks for reveal and labels too. */
+	private schedule(full: boolean, resize: boolean) {
+		if (full) {
+			if (!this.gesture || performance.now() - this.lastFull > FULL_EVERY_MS) this.fullDue = true;
+			clearTimeout(this.idleTimer);
+			// once things go quiet, catch up properly
+			this.idleTimer = setTimeout(() => {
+				this.gesture = false;
+				if (this.pendingRefit) this.refit();
+				this.fullDue = true;
+				this.kick();
+			}, 140);
+		}
+		if (full || resize) this.kick();
+	}
+
+	private kick() {
+		if (this.raf) return;
+		this.raf = requestAnimationFrame(() => {
+			this.raf = 0;
+			if (this.morphing || !this.scene) return;
+			if (this.fullDue) {
+				this.fullDue = false;
+				this.render();
+			} else if (this.lastLayers.length) {
+				// between full redraws: just resize the dots for the new zoom
+				const f = this.radiusFactor(this.scene, this.view.zoom) / this.lastK;
+				this.deck.setProps({
+					layers: this.lastLayers.map((l) => (l.id.startsWith('marks@') || l.id.startsWith('selected@') ? l.clone({ radiusScale: f } as never) : l))
+				});
+			}
+		});
 	}
 
 	/** Copy offsets (in multiples of the wrap width) that the view can see. */
@@ -285,6 +353,8 @@ export class Renderer {
 
 	destroy() {
 		cancelAnimationFrame(this.morphRaf);
+		cancelAnimationFrame(this.raf);
+		clearTimeout(this.idleTimer);
 		this.deck.finalize();
 	}
 
@@ -550,9 +620,10 @@ export class Renderer {
 		const W = layout.wrap ?? 0;
 		const ks = this.copies();
 		this.copyKey = ks.join();
-		this.deck.setProps({
-			layers: ks.flatMap((c) => layers.map((l) => l.clone({ id: `${l.id}@${c}`, modelMatrix: c ? shiftX(c * W) : null })))
-		});
+		this.lastLayers = ks.flatMap((c) => layers.map((l) => l.clone({ id: `${l.id}@${c}`, modelMatrix: c ? shiftX(c * W) : null })));
+		this.lastK = k;
+		this.lastFull = performance.now();
+		this.deck.setProps({ layers: this.lastLayers });
 	}
 
 	/**

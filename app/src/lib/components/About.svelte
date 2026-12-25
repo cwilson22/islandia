@@ -89,8 +89,13 @@
 		border: 1px solid var(--panel-edge);
 		border-radius: 16px;
 		padding: 0;
-		max-width: min(680px, calc(100vw - 32px));
-		max-height: calc(100vh - 64px);
+		max-width: min(680px, calc(100vw - 24px));
+		/* dvh: the visible height on phones, excluding the browser's toolbars */
+		max-height: calc(100vh - 48px);
+		max-height: calc(100dvh - 24px);
+		margin: auto;
+		overflow: auto;
+		overscroll-behavior: contain;
 		background: #fffaf0;
 		color: var(--ink);
 		font-family: var(--font);
