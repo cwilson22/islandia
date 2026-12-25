@@ -80,6 +80,9 @@
 			<li>Color codes for the oceans are not assigned using official hydrographic boundaries.</li>
 			<li>The dataset counts islands as mapped from satellite imagery in 2014. Coastlines can and have changed in the 13 years since.</li>
 		</ul>
+		<p class="signature">
+			App created by <a href="https://cwilson22.github.io/connorwilson.phd" target="_blank" rel="noopener">Connor Wilson</a>
+		</p>
 		{#if built}<p class="muted">Assets built {built}.</p>{/if}
 	</article>
 </dialog>
@@ -110,6 +113,12 @@
 		font-size: 14px;
 		line-height: 1.5;
 		position: relative;
+	}
+	.signature {
+		margin: 22px 0 0;
+		padding-top: 12px;
+		border-top: 1px solid var(--panel-edge);
+		font-weight: 600;
 	}
 	h2 {
 		margin: 0 0 8px;

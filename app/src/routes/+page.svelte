@@ -86,7 +86,9 @@
 
 	/** Tapping anywhere outside the open menu closes it. */
 	function closeMenuOutside(e: PointerEvent) {
-		if (menuOpen && !(e.target as Element).closest?.('.menu, .burger')) menuOpen = false;
+		const t = e.target as Element;
+		if (menuOpen && !t.closest?.('.menu, .burger')) menuOpen = false;
+		if (introOpen && !t.closest?.('.brand')) introOpen = false;
 	}
 
 	// Recompute the layout whenever anything that shapes it changes.
@@ -220,7 +222,8 @@
 	<div class="canvas" bind:this={el}></div>
 
 	<header class="panel top" bind:this={header}>
-		<div class={{ brand: true, open: introOpen }}>
+		<!-- with a mouse, hover shows the intro, so leaving closes one opened by a click too -->
+		<div class={{ brand: true, open: introOpen }} role="presentation" onmouseleave={() => (introOpen = false)}>
 			<h1><button class="title" aria-expanded={introOpen} aria-controls="intro" onclick={() => (introOpen = !introOpen)} onblur={() => (introOpen = false)}>Islandia</button></h1>
 			<div class="panel intro" id="intro">
 				<p class="lede">This app maps all 22,468 islands on Earth.</p>
@@ -398,7 +401,13 @@
 	.intro .lede {
 		font-weight: 600;
 	}
-	.brand:hover .intro,
+	@media (hover: hover) {
+		.brand:hover .intro {
+			opacity: 1;
+			visibility: visible;
+			transform: none;
+		}
+	}
 	.brand.open .intro,
 	.brand:has(.title:focus-visible) .intro {
 		opacity: 1;
