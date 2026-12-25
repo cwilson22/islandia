@@ -1,0 +1,31 @@
+# Raw / large source data (see README for how to obtain)
+*.mpk
+*.gpkg
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+GlobalIslands/
+data_cache/
+wiki_cache.sqlite
+island_articles.jsonl
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Node / SvelteKit
+node_modules/
+app/.svelte-kit/
+app/build/
+
+.DS_Store
+
+# Pipeline caches
+pipeline/cache/
+
+# Kept local, not published
+island_dataset_conversation.md
+fetch_osm_islands.py
